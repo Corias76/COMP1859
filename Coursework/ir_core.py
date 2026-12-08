@@ -162,6 +162,49 @@ def list_student_departments():
     return run_sql("SELECT DISTINCT department FROM students ORDER BY department")["department"].tolist()
 
 
+# ------------------------------------------------- student lookup (academic history)
+def list_students():
+    """All students as (student_id, name), for a selection box."""
+    return run_sql("""
+        SELECT student_id, first_name || ' ' || last_name AS name
+        FROM students
+        ORDER BY last_name, first_name
+    """)
+
+
+def student_profile(student_id):
+    """One row with the student's personal record."""
+    return run_sql("""
+        SELECT student_id, first_name, last_name, department, enrollment_year, gpa
+        FROM students
+        WHERE student_id = ?
+    """, (student_id,))
+
+
+def student_courses(student_id):
+    """Every enrolment for the student, with grade and attendance for each course."""
+    return run_sql("""
+        SELECT c.course_code, c.course_name, c.instructor, e.semester,
+               e.final_grade, e.letter_grade, a.attendance_rate
+        FROM enrollments e
+        JOIN courses c ON e.course_id = c.course_id
+        LEFT JOIN attendance a ON a.student_id = e.student_id AND a.course_id = e.course_id
+        WHERE e.student_id = ?
+        ORDER BY e.semester, c.course_code
+    """, (student_id,))
+
+
+def student_documents(student_id):
+    """Every document linked to the student (assignments, feedback, emails)."""
+    return run_sql("""
+        SELECT m.doc_id, m.title, m.doc_type, c.course_code
+        FROM documents_metadata m
+        LEFT JOIN courses c ON m.course_id = c.course_id
+        WHERE m.student_id = ?
+        ORDER BY m.doc_id
+    """, (student_id,))
+
+
 # ------------------------------------------------------ both sides together
 RESULT_COLUMNS = ["doc_id", "score", "title", "doc_type", "course",
                   "student", "grade", "attendance"]
@@ -199,3 +242,28 @@ def search_documents(engine, meta, query, method="bm25", course_code=None,
             "attendance": r.get("attendance_rate"),
         })
     return pd.DataFrame(rows, columns=RESULT_COLUMNS).head(top_k)
+
+
+def documents_for_students(engine, meta, student_ids, query="", method="bm25"):
+    """Combined structured + text query.
+
+    A SQL result (a set of student ids) restricts which documents are eligible. With a
+    keyword the eligible documents are ranked by text search; without one they are all
+    listed. Scores come from the full corpus, so they match an unfiltered search.
+    """
+    allowed = set(meta.index[meta["student_id"].isin(list(student_ids))])
+    if query.strip():
+        res = search_documents(engine, meta, query, method=method, top_k=len(engine.docs))
+        return res[res["doc_id"].isin(allowed)].reset_index(drop=True)
+
+    rows = []
+    for doc_id in sorted(allowed):
+        r = meta.loc[doc_id]
+        rows.append({
+            "doc_id": doc_id, "score": None,
+            "title": r.get("title"), "doc_type": r.get("doc_type"),
+            "course": r.get("course_code"),
+            "student": f'{r["first_name"]} {r["last_name"]}',
+            "grade": r.get("letter_grade"), "attendance": r.get("attendance_rate"),
+        })
+    return pd.DataFrame(rows, columns=RESULT_COLUMNS)
